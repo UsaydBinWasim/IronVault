@@ -41,7 +41,6 @@ htmlcov/
 build/
 dist/
 *.spec
-*.exe
 *.msi
 *.log
 .build-local/
