@@ -1,0 +1,60 @@
+# Python caches and environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local vaults, archives and SQLite sidecars
+*.ivd
+*.ivlt
+*.ivlt2
+*.db
+*.db-wal
+*.db-shm
+*.ivd-wal
+*.ivd-shm
+*.ivd.lock
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.lock
+
+# Recovery keys and credentials
+*.ivsk
+*.ivpk
+*.pem
+*.key
+*.p12
+*.pfx
+.env
+.env.*
+!.env.example
+
+# Build outputs and logs
+build/
+dist/
+*.spec
+*.exe
+*.msi
+*.log
+.build-local/
+.deps*/
+.qtbase/
+.qtdeps/
+*.tmp
+.ironvault-*/
+.ivault-*
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
