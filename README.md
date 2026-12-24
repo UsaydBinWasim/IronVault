@@ -73,9 +73,11 @@ IronVault/
 
 ### Desktop
 
-1. Install [WinFsp](https://winfsp.dev/rel/) separately on 64-bit Windows.
-2. Open IronVault.exe.
+1. Open IronVault.exe on 64-bit Windows.
+2. If WinFsp is missing, approve the first-run download and installation prompt. IronVault downloads the pinned official WinFsp MSI and checks its Windows Authenticode publisher signature before launching the installer. Windows may request administrator permission.
 3. Generate a recovery key and store the encrypted private key separately from the vault.
+
+The executable includes the Python runtime and Python dependencies. Internet access is needed only for the optional WinFsp download. If the download or signature check fails, install WinFsp manually from [the official download page](https://winfsp.dev/rel/). You can decline the prompt and install it later. A restart may be required by Windows.
 
 ### Python development
 

@@ -28,6 +28,63 @@ import ironvault_core as core
 LOG = logging.getLogger("ironvault")
 APPDIR = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local" / "share")) / "IronVault"
 
+WINFSP_MSI = "https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi"
+
+
+def winfsp_installed():
+    """Check the registered WinFsp installation and its runtime DLL."""
+    if os.name != "nt":
+        return False
+    import winreg
+    root = os.environ.get("WINFSP_LIBRARY_PATH")
+    if not root:
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WinFsp", 0,
+                                winreg.KEY_READ | winreg.KEY_WOW64_32KEY) as key:
+                root = winreg.QueryValueEx(key, "InstallDir")[0]
+        except OSError:
+            return False
+    bin_dir = Path(os.environ.get("WINFSP_DEBUG_PATH") or Path(root) / "bin")
+    return (bin_dir / "winfsp-x64.dll").is_file()
+
+
+def install_winfsp():
+    """Download the official MSI and require a trusted publisher signature."""
+    import tempfile
+    import urllib.request
+    if os.name != "nt":
+        raise core.VaultError("WinFsp requires Windows")
+    with tempfile.TemporaryDirectory(prefix="ironvault-winfsp-") as temp:
+        installer = Path(temp) / "winfsp.msi"
+        request = urllib.request.Request(WINFSP_MSI, headers={"User-Agent": "IronVault-Setup"})
+        with urllib.request.urlopen(request, timeout=60) as response, installer.open("wb") as out:
+            total = 0
+            while chunk := response.read(1024 * 1024):
+                total += len(chunk)
+                if total > 100 * 1024 * 1024:
+                    raise core.VaultError("WinFsp installer exceeds the download limit")
+                out.write(chunk)
+        env = os.environ.copy()
+        env["IRONVAULT_INSTALLER_PATH"] = str(installer)
+        script = (
+            "$s=Get-AuthenticodeSignature -LiteralPath $env:IRONVAULT_INSTALLER_PATH; "
+            "if ($s.Status -ne 'Valid' -or !$s.SignerCertificate -or "
+            "$s.SignerCertificate.GetNameInfo('SimpleName',$false) -ne 'NAVIMATICS LLC') { exit 1 }; exit 0"
+        )
+        powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        check = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
+                               env=env, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        if check.returncode:
+            raise core.VaultError("WinFsp installer signature could not be verified. Installation was cancelled.")
+        result = subprocess.run([str(Path(os.environ["SystemRoot"]) / "System32/msiexec.exe"), "/i", str(installer)])
+        if result.returncode not in (0, 3010):
+            raise core.VaultError("WinFsp installation was cancelled or failed")
+        if result.returncode == 3010:
+            return "WinFsp installed. Restart Windows before mounting."
+        if not winfsp_installed():
+            raise core.VaultError("WinFsp installation was not detected. Check the installer and restart IronVault.")
+        return "WinFsp installed successfully"
+
 
 def setup_logging():
     APPDIR.mkdir(parents=True, exist_ok=True)

@@ -4,7 +4,7 @@ from pathlib import Path
 import threading
 import time
 
-from PySide6.QtCore import QObject, Signal, QSettings, Qt
+from PySide6.QtCore import QObject, Signal, QSettings, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QLineEdit, QFileDialog, QInputDialog, QMessageBox, QScrollArea,
@@ -276,6 +276,18 @@ class Window(QMainWindow):
         layout.addWidget(self.scroll, 1)
         self.setCentralWidget(central)
         self.navigate("Overview")
+        QTimer.singleShot(500, self.check_dependencies)
+
+    def check_dependencies(self):
+        if svc.os.name != "nt" or svc.winfsp_installed() or self.busy or self.active:
+            return
+        answer = QMessageBox.question(self, "WinFsp required",
+            "WinFsp is needed to mount vaults. Download and install the official signed installer now? "
+            "Windows may ask for administrator permission.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes)
+        if answer == QMessageBox.StandardButton.Yes:
+            self.task("dependency", svc.install_winfsp)
 
     def remember(self, path, name=None, drive=None):
         path = str(Path(path).resolve())
@@ -447,6 +459,9 @@ class Window(QMainWindow):
     def unlock(self, path):
         if self.active or self.busy:
             QMessageBox.information(self, "Mount", "Unmount the current drive first.")
+            return
+        if svc.os.name == "nt" and not svc.winfsp_installed():
+            self.check_dependencies()
             return
         dlg = QDialog(self)
         dlg.setWindowTitle("Unlock Vault")
