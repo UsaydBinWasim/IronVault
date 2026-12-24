@@ -352,3 +352,42 @@ def test_real_winfsp(tmp_path, monkeypatch):
     with c.Vault(p, "correct horse battery") as v:
         v.verify()
         assert v.read(v.lookup("/persist.txt"), 0, 200000) == b"persistent" * 10000
+
+
+@pytest.mark.skipif(os.name != "nt" or not os.environ.get("IRONVAULT_TEST_DRIVE"),
+                    reason="Set IRONVAULT_TEST_DRIVE to an unused Windows drive letter")
+def test_winfsp_remount(tmp_path, monkeypatch):
+    monkeypatch.setattr(ivdrive, "APPDIR", tmp_path / "app")
+    path = tmp_path / "remount.ivd"
+    c.Vault.create(path, "correct horse battery")
+    letter = os.environ["IRONVAULT_TEST_DRIVE"]
+    for cycle in range(3):
+        ready, stop, errors = threading.Event(), threading.Event(), []
+        def worker():
+            try:
+                ivdrive.mount(path, letter, "correct horse battery", ready=ready.set, stop=stop)
+            except Exception as exc:
+                errors.append(exc)
+                ready.set()
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        assert ready.wait(30)
+        try:
+            if errors:
+                raise errors[0]
+            file = Path(letter + "\\") / "persist.txt"
+            if cycle == 0:
+                file.write_bytes(b"remount data")
+            else:
+                assert file.read_bytes() == b"remount data"
+            if cycle == 1:
+                ivdrive.unmount(path)
+            else:
+                stop.set()
+            thread.join(20)
+            assert not thread.is_alive()
+            if errors:
+                raise errors[0]
+        finally:
+            stop.set()
+            thread.join(20)

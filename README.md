@@ -60,6 +60,7 @@ flowchart TD
 IronVault/
 ├── ironvault_core.py     # Cryptography, storage, filesystem and migration
 ├── ivdrive.py            # Desktop, CLI, WinFsp and mount control
+├── ironvault_ui.py       # Native dark desktop screens and creation wizard
 ├── test_ironvault.py     # Automated tests
 ├── requirements.txt     # Pinned Python dependencies
 ├── README.md            # Documentation
@@ -89,6 +90,15 @@ py -3.11 -m venv .venv
 WinFsp is installed separately and is not included in the executable.
 
 ## Getting started
+
+The desktop opens to the workspace overview. Its sidebar provides My Vaults,
+Recovery Keys, Activity and Help. Create vault opens the five-step wizard
+for location, capacity and drive preference, password, recovery and review.
+Open existing adds a vault to the local list. Unlock opens the password or
+recovery-key dialog and mounts the selected drive. Vault Details shows the
+live mount status and capacity, with credential and integrity actions when
+the vault is unlocked for maintenance. Recent vault paths and preferred
+drive letters are saved in the current user's Qt settings.
 
 1. **Generate a recovery key.** Save the private key and its passphrase securely.
 2. **Create a vault.** Choose a storage location, password and recovery public key.

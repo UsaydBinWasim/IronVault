@@ -381,7 +381,7 @@ def unmount(path):
     event("vault_unmounted")
 
 
-def mount(path, letter, password=None, key=None, passphrase=None, ready=lambda: None, stop=None):
+def mount(path, letter, password=None, key=None, passphrase=None, ready=lambda: None, stop=None, details=lambda value: None):
     """Own the filesystem until stopped. IPC carries only an authenticated stop request."""
     from multiprocessing.connection import Listener
     from multiprocessing import AuthenticationError
@@ -389,7 +389,7 @@ def mount(path, letter, password=None, key=None, passphrase=None, ready=lambda: 
     stop = stop or threading.Event()
     done = threading.Event()
     address, secret_file = pipe_identity(path)
-    listener = fs = vault = None
+    listener = fs = vault = server = None
     outcome = [False]
     wrote_secret = False
     try:
@@ -403,7 +403,7 @@ def mount(path, letter, password=None, key=None, passphrase=None, ready=lambda: 
         fs = start_filesystem(vault, letter)
 
         def serve():
-            while not done.is_set():
+            while True:
                 try:
                     conn = listener.accept()
                 except (OSError, EOFError, AuthenticationError):
@@ -413,6 +413,8 @@ def mount(path, letter, password=None, key=None, passphrase=None, ready=lambda: 
                 with conn:
                     try:
                         request = conn.recv_bytes(32)
+                        if request == b"wake-v1":
+                            return
                         if request != b"stop-v1":
                             conn.send_bytes(b"invalid")
                             continue
@@ -423,8 +425,10 @@ def mount(path, letter, password=None, key=None, passphrase=None, ready=lambda: 
                     except (OSError, EOFError):
                         continue
 
-        threading.Thread(target=serve, daemon=True).start()
+        server = threading.Thread(target=serve, daemon=True)
+        server.start()
         event("vault_mounted")
+        details({"capacity": vault.capacity(), "recipients": slot_list(vault)})
         ready()
         try:
             while not stop.wait(0.25):
@@ -447,6 +451,21 @@ def mount(path, letter, password=None, key=None, passphrase=None, ready=lambda: 
                     vault.close()
             finally:
                 done.set()
+                # A Windows named-pipe accept can retain its pending instance
+                # after Listener.close(). Wake it before reusing this address.
+                if server is not None:
+                    server.join(0.2)
+                    if server.is_alive():
+                        def wake_listener():
+                            from multiprocessing.connection import Client
+                            try:
+                                with Client(address, family="AF_PIPE", authkey=secret) as conn:
+                                    conn.send_bytes(b"wake-v1")
+                            except (OSError, EOFError, AuthenticationError):
+                                pass
+                        wake = threading.Thread(target=wake_listener, daemon=True)
+                        wake.start()
+                        server.join(5)
                 if listener is not None:
                     listener.close()
                 if wrote_secret:
@@ -690,265 +709,8 @@ def cli(argv=None):
             return "Recipient removed"
 
 def desktop():
-    """Qt is optional for CLI use. Blocking work runs outside the UI thread."""
-    try:
-        from PySide6.QtCore import QObject, Signal, Slot
-        from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-            QLabel, QLineEdit, QPushButton, QFileDialog, QInputDialog, QMessageBox, QTextEdit)
-    except ImportError:
-        raise core.VaultError("Install PySide6 to launch the desktop application") from None
-    setup_logging()
-
-    class Signals(QObject):
-        result = Signal(str, object, object)
-        mounted = Signal()
-
-    class Window(QMainWindow):
-        def __init__(self):
-            super().__init__()
-            self.setWindowTitle("IronVault")
-            self.resize(740, 510)
-            self.signals = Signals()
-            self.signals.result.connect(self.finished)
-            self.signals.mounted.connect(self.on_mounted)
-            self.busy = self.active = self.closing = False
-            self.stop = None
-            self.path = QLineEdit()
-            self.path.setPlaceholderText("Select an encrypted vault")
-            browse = QPushButton("Browse")
-            browse.clicked.connect(self.browse)
-            row = QHBoxLayout()
-            row.addWidget(self.path)
-            row.addWidget(browse)
-            layout = QVBoxLayout()
-            layout.addWidget(QLabel("Vault location"))
-            layout.addLayout(row)
-            self.buttons = {}
-            actions = [("Create vault", "create"), ("Mount", "mount"), ("Mount with key", "mount-key"),
-                       ("Unmount", "unmount"), ("Generate recovery key", "keygen"),
-                       ("Recover password", "recover"), ("Change password", "change-password"),
-                       ("Add recipient", "add"), ("Remove recipient", "remove"), ("Export public key", "export"),
-                       ("Verify", "verify"), ("Verify with key", "verify-key"), ("Vault details", "details"),
-                       ("Migrate legacy vault", "migrate"), ("Activity", "activity"), ("Help", "help")]
-            for index in range(0, len(actions), 3):
-                line = QHBoxLayout()
-                for label, action in actions[index:index + 3]:
-                    button = QPushButton(label)
-                    button.clicked.connect(lambda checked=False, a=action: self.action(a))
-                    self.buttons[action] = button
-                    line.addWidget(button)
-                layout.addLayout(line)
-            self.output = QTextEdit()
-            self.output.setReadOnly(True)
-            layout.addWidget(self.output)
-            body = QWidget()
-            body.setLayout(layout)
-            self.setCentralWidget(body)
-            self.refresh()
-            self.output.setPlainText("Select a vault or create one.")
-
-        def refresh(self):
-            for name, button in self.buttons.items():
-                button.setEnabled((self.active and name == "unmount") or
-                                  (not self.busy and not self.active and name != "unmount"))
-            self.path.setEnabled(not self.busy and not self.active)
-
-        def browse(self):
-            p, _ = QFileDialog.getOpenFileName(self, "Select vault", "", "IronVault (*.ivd);;All files (*)")
-            if p:
-                self.path.setText(p)
-
-        def file(self, title, save=False, filter="All files (*)"):
-            fn = QFileDialog.getSaveFileName if save else QFileDialog.getOpenFileName
-            return fn(self, title, "", filter)[0]
-
-        def secret(self, label, confirm=False):
-            value, ok = QInputDialog.getText(self, "IronVault", label, QLineEdit.EchoMode.Password)
-            if not ok:
-                raise core.Cancelled()
-            if confirm:
-                core.strong_password(value)
-                repeat, ok = QInputDialog.getText(self, "IronVault", "Repeat", QLineEdit.EchoMode.Password)
-                if not ok or value != repeat:
-                    raise core.VaultError("Passwords do not match")
-            return value
-
-        def choose_key(self):
-            key = self.file("Select private recovery key", filter="Private key (*.ivsk);;All files (*)")
-            if not key:
-                raise core.Cancelled()
-            return key, self.secret("Private key passphrase")
-
-        def run(self, name, fn, mounting=False):
-            self.busy = True
-            if mounting:
-                self.stop = threading.Event()
-                self.active = True
-            self.refresh()
-            self.output.setPlainText("Working...")
-            def worker():
-                try:
-                    value = fn()
-                    self.signals.result.emit(name, value, None)
-                except Exception as exc:
-                    self.signals.result.emit(name, None, safe_error(exc))
-            threading.Thread(target=worker, daemon=True).start()
-
-        @Slot()
-        def on_mounted(self):
-            self.busy = False
-            self.output.setPlainText("Mounted at " + self.mount_letter + ". Close files before unmounting.")
-            self.refresh()
-
-        @Slot(str, object, object)
-        def finished(self, name, value, error):
-            self.busy = self.active = False
-            self.refresh()
-            self.output.setPlainText(error or (json.dumps(value, indent=2, ensure_ascii=False)
-                                      if isinstance(value, (dict, list)) else str(value or "Completed")))
-            if self.closing:
-                self.close()
-
-        def action(self, action):
-            try:
-                path = self.path.text().strip()
-                if action == "unmount":
-                    if QMessageBox.question(self, "Unmount", "Close all files on the drive first. Unmount now?") == QMessageBox.StandardButton.Yes:
-                        self.stop.set()
-                        self.busy = True
-                        self.refresh()
-                    return
-                if action == "activity":
-                    self.output.setPlainText("\n".join(activity()))
-                    return
-                if action == "help":
-                    QMessageBox.information(self, "IronVault help",
-                        "Generate a recovery key and keep its encrypted private key separately. "
-                        "Create a vault, mount it on an unused drive letter, and close all files before unmounting. "
-                        "Use Recover password with the private key if the vault password is lost.")
-                    return
-                if action == "keygen":
-                    prefix = self.file("Choose recovery key name", True)
-                    if not prefix:
-                        return
-                    pw = self.secret("Private key passphrase", True)
-                    def generate():
-                        fp = core.keygen(prefix, pw)
-                        event("recovery_key_generated")
-                        return {"type": "ML-KEM-768", "fingerprint": fp, "exported": True}
-                    self.run(action, generate)
-                    return
-                if action == "migrate":
-                    source = self.file("Select legacy vault or IVLT2 archive")
-                    output = self.file("New vault destination", True, "IronVault (*.ivd)")
-                    if not source or not output:
-                        return
-                    legacy_key = QMessageBox.question(self, "Legacy access", "Use a legacy RSA private key?") == QMessageBox.StandardButton.Yes
-                    private = None
-                    password = None
-                    if legacy_key:
-                        keyfile = self.file("Select legacy RSA private key")
-                        if not keyfile:
-                            return
-                        private = core.load_legacy_private(keyfile, self.secret("Key passphrase"))
-                    else:
-                        password = self.secret("Legacy password")
-                    new = self.secret("New password", True)
-                    public = self.file("Select new ML-KEM public key")
-                    if not public:
-                        return
-                    recovery_file, recovery_phrase = self.choose_key()
-                    def migrate_vault():
-                        recovery = core.load_kem_private(recovery_file, recovery_phrase)
-                        report = core.migrate(source, output, new, [core.load_kem_public(public)], password, private, recovery)
-                        event("vault_migrated")
-                        return report
-                    self.run(action, migrate_vault)
-                    return
-                if action == "create":
-                    path = self.file("Create vault", True, "IronVault (*.ivd)")
-                    if not path:
-                        return
-                    self.path.setText(path)
-                    pw = self.secret("New password", True)
-                    public = self.file("Select recovery public key, or cancel to skip")
-                    capacity, ok = QInputDialog.getInt(self, "Vault capacity", "Maximum MiB, or 0 for dynamic", 0, 0, 1048576)
-                    if not ok:
-                        return
-                    self.run(action, lambda: (create_vault(path, pw, [public] if public else [], capacity * 1024**2), "Vault created")[1])
-                    return
-                if not path:
-                    raise core.VaultError("Select a vault first")
-                if action in ("mount", "mount-key"):
-                    letter, ok = QInputDialog.getText(self, "Mount", "Drive letter", text="V:")
-                    if not ok:
-                        return
-                    key, phrase = self.choose_key() if action == "mount-key" else (None, None)
-                    pw = None if key else self.secret("Vault password")
-                    self.mount_letter = letter
-                    self.run("mount", lambda: mount(path, letter, pw, key, phrase,
-                             ready=self.signals.mounted.emit, stop=self.stop) or "Unmounted", True)
-                    return
-                key, phrase = self.choose_key() if action in ("recover", "verify-key") else (None, None)
-                pw = None if key else self.secret("Vault password")
-                new = self.secret("New password", True) if action in ("recover", "change-password") else None
-                public = self.file("Select recovery public key") if action == "add" else None
-                if action == "add" and not public:
-                    return
-                fp = None
-                destination = None
-                if action in ("remove", "export"):
-                    fp, ok = QInputDialog.getText(self, "Recovery recipient", "Recipient fingerprint")
-                    if not ok:
-                        return
-                    if action == "remove" and QMessageBox.question(self, "Confirm removal", "Remove this recovery recipient?") != QMessageBox.StandardButton.Yes:
-                        return
-                    if action == "export":
-                        destination = self.file("Export public key", True)
-                        if not destination:
-                            return
-                def execute():
-                    with open_vault(path, pw, key, phrase, readonly=action in ("verify", "verify-key", "details", "export")) as vault:
-                        if action in ("verify", "verify-key"):
-                            return verify_vault(vault)
-                        if action == "details":
-                            return {"format": core.VERSION, "recipients": slot_list(vault), "capacity": vault.capacity()}
-                        if action in ("recover", "change-password"):
-                            vault.change_password(new)
-                            event("vault_recovered" if action == "recover" else "password_changed")
-                        elif action == "add":
-                            vault.add_recipient(core.load_kem_public(public))
-                            event("recipient_added")
-                        elif action == "remove":
-                            vault.remove_recipient(fp, True)
-                            event("recipient_removed")
-                        elif action == "export":
-                            vault.export_recipient(fp, destination)
-                        return "Completed"
-                self.run(action, execute)
-            except core.Cancelled:
-                return
-            except Exception as exc:
-                self.output.setPlainText(safe_error(exc))
-
-        def closeEvent(self, e):
-            if self.active:
-                if not self.closing and QMessageBox.question(self, "Close IronVault",
-                    "Close files on the drive before closing IronVault. Unmount and exit?") != QMessageBox.StandardButton.Yes:
-                    e.ignore()
-                    return
-                self.closing = True
-                self.stop.set()
-                e.ignore()
-            elif self.busy:
-                e.ignore()
-            else:
-                e.accept()
-
-    app = QApplication.instance() or QApplication(sys.argv)
-    window = Window()
-    window.show()
-    return app.exec()
+    from ironvault_ui import launch
+    return launch()
 
 
 if __name__ == "__main__":
